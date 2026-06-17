@@ -28,7 +28,7 @@ console.log(`
  Integrated Wa Discord Bot
  Made by Alfonsus
 =====================================
- Group   : ${config.targetGroup}
+ Group   : ${config.groups.join(", ")}
  Channel : ${config.channelId}
 =====================================
 `)
@@ -37,6 +37,7 @@ let reconnecting = false
 let sock
 let waConnected = false
 let groupCache = {}
+
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
@@ -53,30 +54,10 @@ client.on("messageCreate", async (message) => {
 
     if (!message.mentions.has(client.user)) return
 
-    const content = message.content
-        .replace(`<@${client.user.id}>`, "")
-        .trim()
-        .toLowerCase()
-
-    if (content.startsWith("setgroup ")) {
-
-        const newGroup = content
-            .replace("setgroup ", "")
-            .trim()
-
-        config.targetGroup = newGroup
-        saveConfig()
-
-        await message.reply(`
-\`\`\`
-Group berhasil diubah
-
-${newGroup}
-\`\`\`
-`)
-        return
-    }
-
+ const content = message.content
+    .replace(new RegExp(`<@!?${client.user.id}>`), "")
+    .trim()
+    .toLowerCase()
     if (content.startsWith("setchannel ")) {
 
         const newChannel = content
@@ -87,10 +68,17 @@ ${newGroup}
 
         saveConfig()
 
+        try {
         channel = await client.channels.fetch(
-            config.channelId
+        config.channelId
+            )
+        }  
+        catch(err){
+            await message.reply(
+            "Channel Discord tidak ditemukan"
         )
-
+        return
+    }
         await message.reply(`
 \`\`\`
 Channel berhasil diubah
@@ -108,6 +96,117 @@ WhatsApp belum terhubung
 `)
     return
 }
+if (content.startsWith("addgroup ")) {
+
+    if (!waConnected) {
+        await message.reply(
+            "WhatsApp belum terhubung"
+        )
+        return
+    }
+
+    const id = content
+        .replace("addgroup ", "")
+        .trim()
+
+
+    // Update cache kalau grup belum ada di cache
+    if (!groupCache[id]) {
+
+        try {
+            groupCache =
+                await sock.groupFetchAllParticipating()
+        }
+        catch(err) {
+
+            await message.reply(
+                "Gagal mengambil daftar grup WA"
+            )
+
+            return
+        }
+    }
+
+
+    const group = groupCache[id]
+
+
+    if (!group) {
+
+        await message.reply(
+            "Bot tidak tergabung di grup tersebut"
+        )
+
+        return
+    }
+
+
+    if (config.groups.includes(id)) {
+
+        await message.reply(
+            "Grup sudah aktif"
+        )
+
+        return
+    }
+
+
+    config.groups.push(id)
+
+    saveConfig()
+
+
+    const groupName =
+        group.subject || "Unknown"
+
+
+    await message.reply(`
+\`\`\`
+Group berhasil ditambahkan
+
+Nama:
+${groupName}
+
+ID:
+${id}
+\`\`\`
+`)
+
+    return
+}
+
+if (content.startsWith("removegroup ")) {
+
+    const id = content
+        .replace("removegroup ", "")
+        .trim()
+
+
+    if(!config.groups.includes(id)){
+        await message.reply(
+            "Group tidak ditemukan"
+        )
+        return
+    }
+
+
+    config.groups =
+        config.groups.filter(
+            g => g !== id
+        )
+
+    saveConfig()
+
+    await message.reply(`
+\`\`\`
+Group berhasil dihapus
+
+${id}
+\`\`\`
+`)
+
+    return
+}
     switch (content) {
 
         case "status":
@@ -120,57 +219,57 @@ Discord: Connected
 `)
 break
 
-case "info":
+case "activegroups":
 
-let groupName = "Tidak diketahui"
+let infotext = ""
 
-try {
-    const group =
-        groupCache[config.targetGroup]
+for(const id of config.groups){
 
-    groupName =
-        group?.subject || "Tidak diketahui"
+    const group = groupCache[id]
+
+    infotext +=
+`
+${group?.subject || "Unknown"}
+${id}
+
+`
 }
-catch {}
 
-    await message.reply(`
+await message.reply(`
 \`\`\`
-=================================
-Nama Grup : ${groupName}
-Group ID  : ${config.targetGroup}
-Channel ID: ${config.channelId}
-=================================
+${infotext || "Tidak ada grup aktif"}
 \`\`\`
 `)
- break
+
+break
 case "groups":
 
-    if (!waConnected) {
-        await message.reply("WhatsApp belum terhubung")
-        return
-    }
+    groupCache =
+        await sock.groupFetchAllParticipating()
 
-    if (!Object.keys(groupCache).length) {
-        await message.reply("Group cache kosong")
-        return
-    }
+    let allGroups = ""
 
-    const groups = Object.values(groupCache)
+    Object.values(groupCache).forEach((group, i) => {
 
-    const result = groups
-        .map((g, i) =>
-            `${i + 1}. ${g.subject}\n${g.id}`
-        )
-        .join("\n\n")
+        allGroups +=
+`
+${i + 1}. ${group.subject}
+${group.id}
+
+`
+    })
+
 
     await message.reply({
-    files: [{
-        attachment: Buffer.from(result),
-        name: "groups.txt"
-    }]
-})
+        files:[
+            {
+                attachment: Buffer.from(allGroups),
+                name:"all-wa-groups.txt"
+            }
+        ]
+    })
 
-    break
+break
 
         default:
             await message.reply(`
@@ -180,9 +279,11 @@ Made by Alfonsus
 
 Command:
 status
-info
+activegroups
 groups
-setgroup <group_id>
+addgroup <group_id>
+removegroup <group_id>
+
 setchannel <channel_id>
 \`\`\`
 `)
@@ -258,11 +359,16 @@ sock.ev.on("connection.update", async (update) => {
 sock.ev.on("messages.upsert", async ({ messages }) => {
     try {
         const msg = messages?.[0]
-
         if (
             !msg?.message ||
-            msg.key.remoteJid !== config.targetGroup
+            !config.groups.includes(msg.key.remoteJid)
         ) return
+        const group =
+        groupCache[msg.key.remoteJid]
+
+        const groupName =
+        group?.subject || "Unknown"
+
         const age =
             Date.now() / 1000 -
             Number(msg.messageTimestamp)
@@ -282,6 +388,7 @@ sock.ev.on("messages.upsert", async ({ messages }) => {
             content =
 `\
 \`\`\`
+Grup     : ${groupName}
 Pengirim : ${sender}
 Tipe     : Pesan
 \`\`\`
@@ -305,6 +412,7 @@ ${text}`
             content =
 `\
 \`\`\`
+Grup     : ${groupName}
 Pengirim : ${sender}
 Tipe     : Gambar
 Caption  : ${msg.message.imageMessage.caption || "-"}
@@ -330,6 +438,7 @@ Caption  : ${msg.message.imageMessage.caption || "-"}
             content =
 `\
 \`\`\`
+Grup     : ${groupName}
 Pengirim : ${sender}
 Tipe     : Dokumen
 Nama File: ${fileName}
@@ -352,6 +461,7 @@ Nama File: ${fileName}
             content =
 `\
 \`\`\`
+Grup     : ${groupName}
 Pengirim : ${sender}
 Tipe     : Video
 \`\`\``
@@ -364,7 +474,9 @@ Tipe     : Video
             ...(attachment && { files: [attachment] })
         })
 
-        console.log("Terkirim:", sender)
+        console.log(
+    `[${groupName}] ${sender}`
+)
 
     } catch (err) {
         console.error(err)
